@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Plow Log</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex,nofollow">
+<meta name="referrer" content="no-referrer">
+<!-- The browser itself blocks this page from sending anything to another site. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self';script-src 'self' 'unsafe-inline';style-src 'self' 'unsafe-inline';form-action 'none'">
+<meta name="format-detection" content="telephone=no,address=no,date=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Plow Log">
+<meta name="theme-color" content="#10243d">
+<link rel="apple-touch-icon" href="icon.png"><link rel="icon" href="icon.png"><link rel="manifest" href="app.webmanifest">
+<style>
+/* Always dark: it is used in a truck at night. Big targets for cold hands. */
+:root{color-scheme:dark;--bg:#0c1623;--card:#17263a;--line:#33475f;--ink:#f3f6fa;--dim:#a9b8c9;--go:#2f6fc4;--done:#1c7c4a;--warn:#ffc65c}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;background:var(--bg);color:var(--ink);font:18px/1.4 -apple-system,system-ui,sans-serif;-webkit-text-size-adjust:100%}
+body{padding:0 14px calc(28px + env(safe-area-inset-bottom));min-height:100vh}
+header{position:sticky;top:0;z-index:2;background:var(--bg);margin:0 -14px 12px;padding:calc(12px + env(safe-area-inset-top)) 14px 10px;border-bottom:1px solid var(--line)}
+h1{font-size:24px;margin:0}h2{font-size:18px;margin:26px 0 8px;color:var(--dim)}p{margin:10px 0}
+.dim{color:var(--dim);font-size:16px}.warn{color:var(--warn);font-weight:600}.ok{color:#7ddba6}
+button,.file{font:inherit;color:var(--ink);background:#22354d;border:1px solid var(--line);border-radius:12px;min-height:52px;padding:8px 14px;touch-action:manipulation;user-select:none;-webkit-user-select:none}
+button:active{filter:brightness(1.3)}button:focus-visible,input:focus-visible{outline:3px solid #8bbcff;outline-offset:2px}
+.big{display:flex;align-items:center;justify-content:center;width:100%;min-height:64px;font-size:20px;font-weight:600;margin:10px 0}.go{background:var(--go);border-color:var(--go)}
+.row{display:flex;gap:8px;align-items:center}.row>*{flex:1}.row>.fit{flex:none}
+.stop{background:var(--card);border:1px solid var(--line);border-left:6px solid var(--line);border-radius:14px;padding:12px;margin:10px 0}
+.stop.done{border-left-color:#3fbf7c}.stop b{display:block;font-size:20px;margin-bottom:8px;overflow-wrap:anywhere}
+.svc{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}.svc button{min-height:64px;padding:4px;font-weight:600;line-height:1.2}
+.svc .on{background:var(--done);border-color:#3fbf7c}.svc small{display:block;font-weight:400;font-size:14px}
+.note{font-size:16px;color:var(--dim);margin-top:8px;overflow-wrap:anywhere}
+.run{display:flex;justify-content:space-between;align-items:center;gap:10px;width:100%;text-align:left;margin:8px 0;background:var(--card)}
+.box{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin:12px 0}.box.w{border-color:var(--warn)}
+input[type=text]{width:100%;font:inherit;color:var(--ink);background:#0c1623;border:1px solid var(--line);border-radius:12px;min-height:52px;padding:8px 12px}
+.file{display:flex;align-items:center;justify-content:center;position:relative;overflow:hidden}.file input{position:absolute;inset:0;opacity:0;width:100%;height:100%}
+dialog{border:0;border-radius:18px;background:var(--card);color:var(--ink);width:min(94vw,460px);max-height:86vh;overflow:auto;padding:18px}dialog::backdrop{background:#000a}
+dialog h1{overflow-wrap:anywhere}.ent{border-top:1px solid var(--line);padding:12px 0}.red{color:#ffb3ab}
+</style>
+</head>
+<body>
+<div id="app"></div>
+<dialog id="dlg"></dialog>
+<script>
+'use strict';
+/* Plow Log: the phone half of Ledger's Plowing page. Plain HTML and JavaScript, no server, no account.
+   Everything stays on this phone until Send hands a CSV file to the Share menu.
+   D = {v, rev, me, stops:[{id,name,driver}], log:[entry], cur:'id of the open run'}
+   entry = {id, push, run, date, time, at, driver, stop, name, svc, note, chg, off, out, sent}
+     push: which run it was logged in (two runs can start on one day). at: when, in ms.
+     chg: last change. sent: the chg that went out, so an entry is waiting whenever sent!==chg.
+     out: has been in a file, so removing it must be reported (off) rather than just dropped. */
+const $=q=>document.querySelector(q),SVC=[['plow','Plow'],['salt','Salt'],['shovel','Shovel']],svcName=k=>SVC.find(x=>x[0]===k)[1],KEY='plowlog.v1';
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';'),uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,8),p2=n=>String(n).padStart(2,'0');
+const day=(d=new Date())=>d.getFullYear()+'-'+p2(d.getMonth()+1)+'-'+p2(d.getDate()),clock=(d=new Date())=>(d.getHours()%12||12)+':'+p2(d.getMinutes())+(d.getHours()<12?' AM':' PM');
+const us=d=>{const [y,m,x]=d.split('-');return +m+'/'+ +x+'/'+y;},nice=d=>new Date(d+'T12:00:00').toLocaleDateString('en-US',{weekday:'short',month:'short',day:'numeric'}),n_=(n,w)=>n+' '+w+(n===1?'':'s');
+const later=c=>new Date(Math.max(Date.now(),c?Date.parse(c)+1:0)).toISOString(); // always after the last change, even if the clock was set back
+let D={v:1,rev:0,me:'',stops:[],log:[],cur:''},page='home',open='',all=false,ready=false,broken='',saveErr='';
+
+/* ---------- keeping it on the phone: two copies, and the newer one is used ---------- */
+let db=null;
+const openDb=()=>new Promise(ok=>{try{const r=indexedDB.open(KEY,1);r.onupgradeneeded=()=>r.result.createObjectStore('d');r.onsuccess=()=>ok(r.result);r.onerror=r.onblocked=()=>ok(null);setTimeout(()=>ok(null),3000);}catch(e){ok(null);}});
+const dbGet=()=>new Promise(ok=>{if(!db)return ok(null);try{const r=db.transaction('d').objectStore('d').get('d');r.onsuccess=()=>ok(r.result||null);r.onerror=()=>ok(null);}catch(e){ok(null);}});
+const dbPut=t=>new Promise(ok=>{if(!db)return ok(false);try{const x=db.transaction('d','readwrite');x.objectStore('d').put(t,'d');x.oncomplete=()=>ok(true);x.onerror=x.onabort=()=>ok(false);}catch(e){ok(false);}});
+function save(){
+  D.rev++;const t=JSON.stringify(D);let a=false;try{localStorage.setItem(KEY,t);a=localStorage.getItem(KEY)===t;}catch(e){}
+  if(a)saveErr='';
+  dbPut(t).then(b=>{const bad=a||b?'':'This phone is not saving. Write this run down on paper.';if(bad!==saveErr){saveErr=bad;draw();}});
+}
+async function load(){
+  db=await openDb();let raw=[null,await dbGet()];try{raw[0]=localStorage.getItem(KEY);}catch(e){}
+  const got=raw.map(t=>{try{const d=JSON.parse(t);return d&&Array.isArray(d.log)&&Array.isArray(d.stops)?d:null;}catch(e){return null;}}).filter(Boolean).sort((x,y)=>y.rev-x.rev)[0];
+  if(got)D=Object.assign(D,got);else if(raw.some(Boolean))broken=raw.find(Boolean); // never written over: the page stops and says so
+}
+
+/* ---------- the log ---------- */
+const live=()=>D.log.filter(e=>!e.off),waiting=()=>D.log.filter(e=>e.sent!==e.chg),mine=()=>D.stops.filter(s=>s.driver===D.me),drivers=()=>[...new Set(D.stops.map(s=>s.driver).filter(Boolean))];
+const runs=()=>{const m={};D.log.forEach(e=>{const r=m[e.push]=m[e.push]||{id:e.push,run:e.run,at:0,n:0,wait:0};r.at=Math.max(r.at,e.at||0);if(!e.off)r.n++;if(e.sent!==e.chg)r.wait++;});return Object.values(m).filter(r=>r.n||r.wait).sort((x,y)=>y.run.localeCompare(x.run)||y.id.localeCompare(x.id));};
+const curRun=()=>D.cur?D.cur.split('|')[0]:'',lastAt=()=>Math.max(+(D.cur.split('|')[1]||0),...D.log.filter(e=>e.push===D.cur).map(e=>e.at||0)),stale=()=>D.cur&&Date.now()-lastAt()>6*36e5;
+function add(s,k){
+  const now=new Date(),run=open.split('|')[0],past=open!==D.cur; // added afterward to an old run: no time, because now isn't when it was done
+  D.log.push({id:uid(),push:open,run,date:past?run:day(now),time:past?'':clock(now),at:past?0:+now,driver:D.me,stop:s.id,name:s.name,svc:k,note:'',chg:later()});save();
+}
+const change=(e,o)=>{Object.assign(e,o);e.chg=later(e.chg);save();};
+function takeOff(e){if(e.out)change(e,{off:true});else{D.log=D.log.filter(x=>x!==e);save();}}
+
+/* ---------- sending: one file for each month that has something waiting, holding that whole month ---------- */
+const cell=v=>{v=String(v??'').replace(/\s+/g,' ').trim();return /[",]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v;};
+function files(){
+  const w=waiting(),M=[...new Set((w.length?w:D.log).map(e=>e.run.slice(0,7)))].sort(),pick=w.length?M:M.slice(-1);
+  return pick.map(m=>new File(['\ufeff'+[['Run','Date','Time','Driver','Stop','Service','Note','Stop ID','ID','Changed','Removed'],
+    ...D.log.filter(e=>e.run.slice(0,7)===m).map(e=>[us(e.run),us(e.date),e.time,e.driver,e.name,svcName(e.svc),e.note,e.stop,e.id,e.chg,e.off?'Yes':''])].map(r=>r.map(cell).join(',')).join('\n')],
+    `Plowing ${m} ${D.me.replace(/[^\w .-]/g,'').trim()||'log'}.csv`,{type:'text/csv'}));
+}
+async function send(){
+  const F=files();if(!F.length)return;const months=F.map(f=>f.name.slice(8,15)),was=D.log.filter(e=>months.includes(e.run.slice(0,7))).map(e=>[e.id,e.chg]);
+  D.log.forEach(e=>{if(months.includes(e.run.slice(0,7)))e.out=true;});save();
+  let shared=true;
+  if(navigator.canShare&&navigator.canShare({files:F})){try{await navigator.share({files:F});}catch(e){shared=false;if(e.name!=='AbortError')return say('It did not send','Nothing was lost. It is all still on this phone. Try Send again. ('+e.message+')');}}
+  else F.forEach(f=>{const a=document.createElement('a');a.href=URL.createObjectURL(f);a.download=f.name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),6e4);});
+  if(!shared)return draw();
+  dlg(`<h1>Did it go?</h1><p>If you texted it, look in Messages for <b>Delivered</b> under the file. Until you say yes here, this phone keeps it as not sent.</p><button class="big go" data-y>Yes, it went</button><button class="big" data-n>Not yet</button>`,d=>{
+    d.querySelector('[data-y]').onclick=()=>{was.forEach(([id,c])=>{const e=D.log.find(x=>x.id===id);if(e)e.sent=c;});save();d.close();page='home';draw();};
+    d.querySelector('[data-n]').onclick=()=>{d.close();page='home';draw();};});
+}
+
+/* ---------- the route file from Ledger ---------- */
+function csv(t){const R=[];let r=[],c='',q=false;t=t.replace(/^\ufeff/,'')+'\n';for(let i=0;i<t.length;i++){const x=t[i];if(q){if(x==='"'){if(t[i+1]==='"'){c+='"';i++;}else q=false;}else c+=x;}else if(x==='"')q=true;else if(x===','){r.push(c);c='';}else if(x==='\n'){r.push(c.replace(/\r$/,''));if(r.some(y=>y.trim()))R.push(r);r=[];c='';}else c+=x;}return R;}
+async function loadRoute(f){
+  let R;try{R=csv(await f.text());}catch(e){return say('Could not read that file',e.message);}
+  const h=(R[0]||[]).map(x=>x.trim().toLowerCase()),i=h.indexOf('stop id'),n=h.indexOf('stop'),w=h.indexOf('driver'),seen=new Set();
+  const S=i<0||n<0||h.includes('service')?[]:R.slice(1).map(r=>({id:(r[i]||'').trim(),name:(r[n]||'').trim(),driver:w<0?'':(r[w]||'').trim()})).filter(s=>s.id&&s.name&&!seen.has(s.id)&&seen.add(s.id));
+  if(!S.length)return say('That is not a route file','Choose the file named Plowing route.csv, made on the Route tab in Ledger.');
+  const first=!D.stops.length;D.stops=S;save();if(first||!D.me)page='home';draw();if(!first)say('Route updated',n_(S.length,'stop')+'. The log is untouched.');
+}
+
+/* ---------- screens ---------- */
+function dlg(h,wire){const d=$('#dlg');if(d.open)d.close();d.innerHTML=h;d.showModal();wire(d);}
+function say(t,m){dlg(`<h1>${esc(t)}</h1><p>${esc(m)}</p><button class="big go" data-c>OK</button>`,d=>d.querySelector('[data-c]').onclick=()=>{d.close();draw();});}
+const filePick=(t,c='')=>`<label class="file big ${c}">${t}<input type="file" id="route" accept=".csv,text/csv,text/comma-separated-values,text/plain"></label>`;
+function draw(){
+  const A=$('#app'),err=saveErr?`<div class="box w warn" role="alert">${esc(saveErr)}</div>`:'';
+  if(broken){A.innerHTML=`<header><h1>Plow Log</h1></header><div class="box w"><p class="warn">The log on this phone could not be read.</p><p>Nothing has been erased. Use paper for now, and send this to whoever does the invoices.</p><button class="big go" id="raw">Send what is here</button></div>`;
+    $('#raw').onclick=()=>navigator.share&&navigator.share({files:[new File([broken],'Plowing rescue.txt',{type:'text/plain'})]}).catch(()=>{});return;}
+  if(navigator.standalone===false){A.innerHTML=`<header><h1>Plow Log</h1></header><div class="box"><p><b>Put this on your Home Screen first.</b></p><p>1. Tap the Share button in Safari.<br>2. Tap <b>Add to Home Screen</b>, then <b>Add</b>.<br>3. Open <b>Plow Log</b> from the Home Screen.</p><p class="dim">That is what lets it work without a signal and keep the log.</p></div>`;return;}
+  if(!D.stops.length)A.innerHTML=`<header><h1>Plow Log</h1></header>${err}<div class="box"><p><b>Load the route.</b></p><p>Save <b>Plowing route.csv</b> from the text or email to Files, then choose it here.</p>${filePick('Choose the route file','go')}</div>${sig()}`;
+  else if(!D.me){A.innerHTML=`<header><h1>Who is driving?</h1></header>${err}<p class="dim">This phone will log everything under this name.</p>${drivers().map(d=>`<button class="big" data-me="${esc(d)}">${esc(d)}</button>`).join('')}<div class="box"><p>Someone else</p><div class="row"><input type="text" id="nm" aria-label="Name" autocomplete="off"><button class="fit" id="nmOk">OK</button></div></div>`;
+    A.querySelectorAll('[data-me]').forEach(x=>x.onclick=()=>{D.me=x.dataset.me;save();draw();});$('#nmOk').onclick=()=>{const v=$('#nm').value.trim();if(v){D.me=v;save();draw();}};}
+  else if(page==='run'&&open)drawRun(A,err);else drawHome(A,err);
+  if($('#route'))$('#route').onchange=e=>{const f=e.target.files[0];e.target.value='';if(f)loadRoute(f);};
+}
+const sig=()=>`<p class="dim" id="sig">${ready?'<span class="ok">✓ Works without a signal</span>':'<span class="warn">Not ready to use without a signal yet.</span> Keep it open for a moment while you have service.'}</p>`;
+function drawHome(A,err){
+  const R=runs(),w=waiting(),wr=R.filter(r=>r.wait);
+  A.innerHTML=`<header><h1>Plow Log</h1><div class="dim">${esc(D.me)} · ${n_(mine().length||D.stops.length,'stop')}</div></header>${err}
+  ${w.length&&!D.cur?`<div class="box w" id="unsent"><p class="warn">${n_(w.length,'entry').replace('entrys','entries')} not sent yet</p><p class="dim">${wr.map(r=>nice(r.run)).filter((x,i,a)=>a.indexOf(x)===i).join(', ')}</p><button class="big go" id="send">Send</button></div>`:''}
+  ${D.cur?`<button class="big go" id="go">Back to the run of ${nice(curRun())}</button><p class="dim">Finish the run to send it.</p>`:`<button class="big${w.length?'':' go'}" id="new">Start a run</button>`}
+  ${R.length?`<h2>Runs</h2>${R.map(r=>`<button class="run" data-run="${esc(r.id)}"><span>${nice(r.run)}<br><span class="dim">${n_(r.n,'entry').replace('entrys','entries')}</span></span><span class="${r.wait?'warn':'ok'}">${r.id===D.cur?'Open':r.wait?'Not sent':'Sent'}</span></button>`).join('')}<p class="dim">Tap a run to fix something, then send again.</p>`:''}
+  <h2>Setup</h2>${sig()}${filePick('Load a new route')}${w.length||!R.length?'':'<button class="big" id="again">Send this month again</button>'}<button class="big" id="who">Change driver</button>`;
+  if($('#send'))$('#send').onclick=send;if($('#again'))$('#again').onclick=send;
+  if($('#new'))$('#new').onclick=()=>{D.cur=day()+'|'+Date.now();save();open=D.cur;page='run';all=!mine().length;draw();scrollTo(0,0);};
+  if($('#go'))$('#go').onclick=()=>{open=D.cur;page='run';draw();scrollTo(0,0);};
+  $('#who').onclick=()=>{D.me='';save();draw();};
+  A.querySelectorAll('[data-run]').forEach(x=>x.onclick=()=>{open=x.dataset.run;page='run';all=!mine().length;draw();scrollTo(0,0);});
+}
+function drawRun(A,err){
+  const here=live().filter(e=>e.push===open),M=mine(),past=open!==D.cur,extra=[...new Map(here.filter(e=>!D.stops.some(s=>s.id===e.stop)).map(e=>[e.stop,{id:e.stop,name:e.name,driver:''}])).values()];
+  const S=[...(all||!M.length?D.stops:D.stops.filter(s=>s.driver===D.me||here.some(e=>e.stop===s.id))),...extra],did=s=>here.some(e=>e.stop===s.id),left=S.filter(s=>!did(s)).length;
+  A.innerHTML=`<header><div class="row"><div><h1>${nice(open.split('|')[0])}</h1><div class="dim" id="left">${past?'Fixing an old run':left?`${S.length-left} done, ${left} left`:'All '+S.length+' done'}</div></div><button class="fit" id="home">${past?'Done':'Menu'}</button></div></header>${err}
+  ${M.length&&M.length<D.stops.length?`<div class="row"><button id="all" aria-pressed="${all}">${all?'Show only my stops':'Show all stops'}</button></div>`:''}
+  ${S.map(s=>{const E=here.filter(e=>e.stop===s.id),N=E.filter(e=>e.note);return `<div class="stop${E.length?' done':''}" data-s="${esc(s.id)}"><b>${esc(s.name)}</b><div class="svc">${SVC.map(([k,l])=>{const X=E.filter(e=>e.svc===k),z=X[X.length-1];return `<button data-k="${k}" class="${z?'on':''}" aria-pressed="${!!z}">${z?'✓ ':''}${l}${X.length>1?' ×'+X.length:''}${z?`<small>${z.time||'added'}</small>`:''}</button>`;}).join('')}</div>${N.map(e=>`<div class="note">${svcName(e.svc)}: ${esc(e.note)}</div>`).join('')}</div>`;}).join('')}
+  <p class="dim">Tap what you did. Tap it again to add a note, log it twice or take it off.</p>
+  ${past&&!D.cur&&Date.now()-Math.max(...here.map(e=>e.at||0))<6*36e5?'<button class="big" id="res">Keep going on this run</button>':''}${past?'<button class="big go" id="fin">Done</button>':`<button class="big go" id="fin">${here.length?'Finish the run':'Cancel this run'}</button>`}`;
+  $('#home').onclick=()=>{page='home';draw();scrollTo(0,0);};
+  $('#fin').onclick=()=>{if(!past){D.cur='';save();}page='home';draw();scrollTo(0,0);};
+  if($('#res'))$('#res').onclick=()=>{D.cur=open;save();draw();scrollTo(0,0);};
+  if($('#all'))$('#all').onclick=()=>{all=!all;draw();};
+  A.querySelectorAll('[data-k]').forEach(x=>x.onclick=()=>{const id=x.closest('[data-s]').dataset.s,s=S.find(y=>y.id===id),k=x.dataset.k;
+    if(!past&&stale())return askStale();if(here.some(e=>e.stop===id&&e.svc===k))return entry(s,k);add(s,k);draw();});
+}
+function entry(s,k){
+  const E=live().filter(e=>e.push===open&&e.stop===s.id&&e.svc===k);if(!E.length)return $('#dlg').close();
+  dlg(`<h1>${svcName(k)}</h1><p class="dim">${esc(s.name)}</p>${E.map(e=>`<div class="ent" data-e="${e.id}"><p>${e.time||'No time'}${e.driver!==D.me?' · '+esc(e.driver):''}</p><input type="text" data-note value="${esc(e.note)}" placeholder="Note" aria-label="Note" maxlength="200" autocomplete="off"><button class="big red" data-off>Take it off</button></div>`).join('')}<button class="big" data-more>Done a second time</button><button class="big go" data-c>Close</button>`,d=>{
+    const keep=()=>d.querySelectorAll('[data-e]').forEach(x=>{const e=D.log.find(y=>y.id===x.dataset.e),v=x.querySelector('[data-note]').value.trim();if(e&&v!==e.note)change(e,{note:v});});
+    d.querySelectorAll('[data-note]').forEach(x=>x.oninput=keep);
+    d.querySelectorAll('[data-off]').forEach(x=>x.onclick=()=>{keep();takeOff(D.log.find(y=>y.id===x.closest('[data-e]').dataset.e));d.close();draw();});
+    d.querySelector('[data-more]').onclick=()=>{keep();add(s,k);d.close();draw();};d.querySelector('[data-c]').onclick=()=>{keep();d.close();draw();};});
+}
+function askStale(){ // yesterday's run left open would date tonight's work wrong
+  dlg(`<h1>Is this a new run?</h1><p>The run of <b>${nice(curRun())}</b> is still open, and nothing has been logged for hours.</p><button class="big go" data-new>Start a new run</button><button class="big" data-same>Same run, keep going</button>`,d=>{
+    d.querySelector('[data-new]').onclick=()=>{D.cur=day()+'|'+Date.now();save();open=D.cur;page='run';d.close();draw();scrollTo(0,0);};
+    d.querySelector('[data-same]').onclick=()=>{const [r]=D.cur.split('|'),was=D.cur;D.cur=r+'|'+Date.now();D.log.forEach(e=>{if(e.push===was)e.push=D.cur;});save();open=D.cur;page='run';d.close();draw();};});
+}
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!broken&&D.cur&&stale()&&!$('#dlg').open)askStale();});
+$('#dlg').addEventListener('cancel',e=>e.preventDefault());
+
+(async()=>{
+  await load();if(D.cur&&!broken){open=D.cur;page='run';all=!mine().length;}draw();if(!broken&&D.cur&&stale()&&navigator.standalone!==false)askStale();
+  if(navigator.storage&&navigator.storage.persist)navigator.storage.persist().catch(()=>{});
+  if('serviceWorker' in navigator)try{await navigator.serviceWorker.register('sw.js');await navigator.serviceWorker.ready;ready=!!(await caches.match('./'));const s=$('#sig');if(s)s.outerHTML=sig();}catch(e){}
+})();
+</script>
+</body>
+</html>
